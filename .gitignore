@@ -1,0 +1,21 @@
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# 运行时资源（体积大，通过 scripts/fetch-runtime.ps1 获取）
+runtime/core/
+runtime/work/
+runtime/*.log
+runtime/**/*.log
+
+# 本地数据
+Browser/
+chrome-user-data/
+profiles/*.bak
+*.tmp
+
+# 系统文件
+Thumbs.db
+.DS_Store
