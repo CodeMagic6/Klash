@@ -85,16 +85,26 @@ pub fn spawn(
     Ok(child)
 }
 
+/// 后台执行 taskkill，带 CREATE_NO_WINDOW，避免每次杀进程闪一下黑框
+#[cfg(windows)]
+fn taskkill(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.status();
+}
+
 /// 结束内核进程（优雅 → 强杀）
 pub fn kill(child: &mut Child) {
     #[cfg(windows)]
     {
-        // mihomo 收到 taskkill 的 WM_CLOSE 会走 graceful shutdown（撤销 TUN 路由）
-        let _ = Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // mihomo 收到 taskkill 会走 graceful shutdown（撤销 TUN 路由）
+        taskkill(child.id());
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -184,11 +194,7 @@ pub fn kill_stale(core_exe: &Path) {
                     if QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len) != 0 {
                         let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
                         if path == target {
-                            let _ = Command::new("taskkill")
-                                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .status();
+                            taskkill(pid);
                         }
                     }
                     CloseHandle(proc);

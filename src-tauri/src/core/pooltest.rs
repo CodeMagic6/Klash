@@ -100,5 +100,18 @@ async fn run_pool(index: u8, base: &Settings) -> Result<u64, String> {
         .await
         .map_err(|e| format!("实例启动失败：{e}"))?;
 
-    probe::through_proxy(mixed, &base.probe_url, 6000).await
+    // 控制器就绪时内核的分组/DNS 可能还没完全加载好，直接探会拿到 502，
+    // 所以稍等再探，失败重试几次。
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let mut last_err = String::from("探针未执行");
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        }
+        match probe::through_proxy(mixed, &base.probe_url, 6000).await {
+            Ok(delay) => return Ok(delay),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }
