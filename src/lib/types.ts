@@ -6,7 +6,6 @@ export interface Settings {
   controllerPort: number;
   secret: string;
   allowLan: boolean;
-  launchBrowser: boolean;
   browserUrl: string;
   tunStack: string;
   tunMtu: number;

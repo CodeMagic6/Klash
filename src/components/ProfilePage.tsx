@@ -16,6 +16,7 @@ export default function ProfilePage({
   onFailoverNow,
   onToggleFailover,
   onSaveSources,
+  onTestAll,
 }: {
   snapshot: Snapshot;
   busy: boolean;
@@ -28,6 +29,7 @@ export default function ProfilePage({
   onFailoverNow: () => void;
   onToggleFailover: (v: boolean) => void;
   onSaveSources: (sources: Sources) => void;
+  onTestAll: () => void;
 }) {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
@@ -144,6 +146,9 @@ export default function ProfilePage({
             <button className="btn small ghost" disabled={!canControl} onClick={onFailoverNow}>
               立即换池
             </button>
+            <button className="btn small" disabled={!canControl} onClick={onTestAll}>
+              全部测速
+            </button>
           </div>
         </div>
         <div className="ip-grid">
@@ -182,6 +187,7 @@ export default function ProfilePage({
           点击池 = 下载该池配置并选用；「立即检测」会经内核代理端口请求探针地址，
           探针通了才算健康。测速只作判据，换池才是真正动作：连续失败达到阈值后，
           自动按列表顺序跳过当前池、下载校验并热重启，全部失败会回滚到原配置。
+          「全部测速」会逐个池切换并测延迟，跑完自动恢复你原来的池，结果直接显示在卡片上。
         </p>
       </div>
 

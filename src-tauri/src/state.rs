@@ -18,6 +18,8 @@ pub struct AppState {
     pub fail_streak: Mutex<u32>,
     /// 最近一次探测时间（巡检节流用）
     pub last_probe: Mutex<Option<Instant>>,
+    /// 是否正在跑「全部池测速」（测速期间暂停自动巡检/换池）
+    pub testing: Mutex<bool>,
 }
 
 impl AppState {
@@ -31,6 +33,7 @@ impl AppState {
             pools: Mutex::new(HashMap::new()),
             fail_streak: Mutex::new(0),
             last_probe: Mutex::new(None),
+            testing: Mutex::new(false),
         }
     }
 }

@@ -156,13 +156,9 @@ export default function SettingsPage({
       <div className="card">
         <div className="card-head">
           <h3>浏览器</h3>
-          <span className="hint">保留原版 ChromeGo 的一键开浏览器行为</span>
+          <span className="hint">不再自动弹浏览器，只在仪表盘点「打开浏览器」时打开</span>
         </div>
         <div className="form-grid">
-          <label className="row">
-            <span>连接后自动打开浏览器</span>
-            <Switch checked={form.launchBrowser} onChange={(v) => patch({ launchBrowser: v })} />
-          </label>
           <label>
             <span>浏览器首页</span>
             <input
@@ -172,6 +168,10 @@ export default function SettingsPage({
             />
           </label>
         </div>
+        <p className="note">
+          连接、换池、启动 Klash 都不会再自动拉起 Chrome；需要浏览器时用仪表盘的
+          「打开浏览器」按钮（带 <code>--proxy-server=127.0.0.1:{form.mixedPort}</code> 启动）。
+        </p>
       </div>
 
       <div className="card">

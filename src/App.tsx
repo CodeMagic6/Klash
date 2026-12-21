@@ -181,6 +181,20 @@ export default function App() {
     [toast]
   );
 
+  // 全部池测速：耗时较长，单独管理 busy 以便用后端返回的一句话总结 toast
+  const onTestAll = useCallback(async () => {
+    setBusy(true);
+    try {
+      const summary = await api.testAllPools();
+      await refresh();
+      toast(summary, "ok");
+    } catch (e) {
+      toast(String(e).replace(/\n/g, " ").slice(0, 320), "bad");
+    } finally {
+      setBusy(false);
+    }
+  }, [refresh, toast]);
+
   if (!snapshot) {
     return (
       <div className="boot">
@@ -277,6 +291,7 @@ export default function App() {
               onSaveSources={(sources) =>
                 void wrap(() => api.saveSources(sources), "源配置已保存")
               }
+              onTestAll={() => void onTestAll()}
             />
           )}
 

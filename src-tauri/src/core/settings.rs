@@ -14,9 +14,7 @@ pub struct Settings {
     pub secret: String,
     /// 局域网共享
     pub allow_lan: bool,
-    /// 启动时自动拉起浏览器（保留原版一键开浏览器行为）
-    pub launch_browser: bool,
-    /// 浏览器首页
+    /// 浏览器首页（仅在手动点击「打开浏览器」时使用，不再自动弹窗）
     pub browser_url: String,
     /// TUN 协议栈：gvisor | system
     pub tun_stack: String,
@@ -45,7 +43,6 @@ impl Default for Settings {
             controller_port: 9090,
             secret: random_secret(),
             allow_lan: false,
-            launch_browser: true,
             browser_url: "https://www.google.com".into(),
             tun_stack: "gvisor".into(),
             tun_mtu: 1500,

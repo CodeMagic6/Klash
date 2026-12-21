@@ -298,6 +298,99 @@ async fn failover(handle: &tauri::AppHandle, reason: &str) -> Result<u8, String>
     Err("所有 IP 池均不可用，已回滚到原配置".into())
 }
 
+/// 一键测速：逐个池下载 → 切换 → 热重启 → 探针记延迟，最后恢复原配置。
+/// 返回一句人话总结，供前端直接 toast。
+async fn run_test_all_pools(handle: &tauri::AppHandle) -> Result<String, String> {
+    let state = handle.state::<AppState>();
+    if !engine_running(&state) {
+        return Err("内核未运行，请先连接再测速".into());
+    }
+    {
+        let mut testing = lock(&state.testing);
+        if *testing {
+            return Err("正在测速中，请稍候".into());
+        }
+        *testing = true;
+    }
+    let result = test_all_pools_inner(&state).await;
+    *lock(&state.testing) = false;
+    result
+}
+
+async fn test_all_pools_inner(state: &AppState) -> Result<String, String> {
+    let settings = Settings::load();
+    let mode = lock(&state.mode).clone();
+    if mode == "stopped" {
+        return Err("内核未运行，请先连接再测速".into());
+    }
+    let original = settings.current_profile.clone();
+    let sources = Sources::load();
+    let pools = sources.enabled_pools();
+    if pools.is_empty() {
+        return Err("没有启用的 IP 池，请到「配置 → IP 源与镜像」中启用".into());
+    }
+
+    app_log(state, &format!("开始测速 {} 个 IP 池", pools.len()));
+    let mut best: Option<(String, u64)> = None;
+    let mut ok_count = 0usize;
+
+    for pool in &pools {
+        let name = format!("cloud-ip{}", pool.index);
+        if !core::settings::profile_exists(&name) {
+            app_log(state, &format!("{} 本地无配置，先下载", pool.label));
+            if let Err(e) = profile::cloud_update(pool.index).await {
+                app_log(state, &format!("{} 下载失败：{e}", pool.label));
+                record_probe(state, pool.index, &Err(format!("下载失败：{e}")));
+                continue;
+            }
+        }
+        let mut s = Settings::load();
+        s.current_profile = name;
+        s.save();
+        stop_inner(state).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        if let Err(e) = start_inner(state, &mode).await {
+            app_log(state, &format!("{} 启动失败：{e}", pool.label));
+            record_probe(state, pool.index, &Err("启动失败".into()));
+            continue;
+        }
+        let s = Settings::load();
+        let r = probe::through_proxy(s.mixed_port, &s.probe_url, 6000).await;
+        record_probe(state, pool.index, &r);
+        match r {
+            Ok(delay) => {
+                ok_count += 1;
+                app_log(state, &format!("{} 延迟 {delay}ms", pool.label));
+                if best.as_ref().map(|(_, b)| delay < *b).unwrap_or(true) {
+                    best = Some((pool.label.clone(), delay));
+                }
+            }
+            Err(e) => app_log(state, &format!("{} 探测失败：{e}", pool.label)),
+        }
+    }
+
+    // 恢复原配置，避免测速改变用户正在用的池
+    let mut s = Settings::load();
+    s.current_profile = original;
+    s.save();
+    stop_inner(state).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    start_inner(state, &mode).await?;
+    *lock(&state.last_probe) = Some(std::time::Instant::now());
+    *lock(&state.fail_streak) = 0;
+
+    let summary = match best {
+        Some((label, delay)) => format!(
+            "已测完 {} 个池，{} 个可通，最快：{label} {delay}ms",
+            pools.len(),
+            ok_count
+        ),
+        None => format!("已测完 {} 个池，全部不通", pools.len()),
+    };
+    app_log(state, &summary);
+    Ok(summary)
+}
+
 /// 后台巡检：按间隔探测当前池，连续失败达到阈值后自动换池
 fn spawn_watchdog(handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -305,7 +398,7 @@ fn spawn_watchdog(handle: tauri::AppHandle) {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let settings = Settings::load();
             let state = handle.state::<AppState>();
-            if !settings.auto_failover || !engine_running(&state) {
+            if !settings.auto_failover || !engine_running(&state) || *lock(&state.testing) {
                 *lock(&state.fail_streak) = 0;
                 continue;
             }
@@ -414,9 +507,6 @@ async fn start_inner(state: &AppState, mode: &str) -> Result<(), String> {
 
     let _ = ctl.set_mode(&settings.mode).await;
 
-    if settings.launch_browser {
-        let _ = launch_browser(&settings);
-    }
     Ok(())
 }
 
@@ -598,6 +688,12 @@ async fn auto_failover_now(
     Ok(build_snapshot(&state).await)
 }
 
+/// 一键测速：逐个池切换并测延迟，结束后恢复原配置
+#[tauri::command]
+async fn test_all_pools(app: tauri::AppHandle) -> Result<String, String> {
+    run_test_all_pools(&app).await
+}
+
 #[tauri::command]
 async fn list_sources() -> Result<Sources, String> {
     Ok(Sources::load())
@@ -762,6 +858,7 @@ pub fn run() {
             cloud_update,
             probe_pool,
             auto_failover_now,
+            test_all_pools,
             list_sources,
             save_sources,
             save_settings,

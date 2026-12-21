@@ -27,7 +27,6 @@ const mockState = {
     controllerPort: 9090,
     secret: "demo",
     allowLan: false,
-    launchBrowser: true,
     browserUrl: "https://www.google.com",
     tunStack: "gvisor",
     tunMtu: 1500,
@@ -173,6 +172,9 @@ async function mockCall<T>(cmd: string, args?: Record<string, unknown>): Promise
       await new Promise((r) => setTimeout(r, 600));
       mockState.settings.currentProfile = "cloud-ip2";
       return mockSnapshot() as T;
+    case "test_all_pools":
+      await new Promise((r) => setTimeout(r, 800));
+      return "已测完 6 个池，5 个可通，最快：IP1 186ms" as T;
     case "list_sources":
       return mockState.sources as T;
     case "save_sources":
@@ -208,6 +210,7 @@ export const api = {
   cloudUpdate: (index: number) => call<Snapshot>("cloud_update", { index }),
   probePool: () => call<Snapshot>("probe_pool"),
   autoFailover: () => call<Snapshot>("auto_failover_now"),
+  testAllPools: () => call<string>("test_all_pools"),
   sources: () => call<Sources>("list_sources"),
   saveSources: (sources: Sources) => call<Snapshot>("save_sources", { sources }),
   saveSettings: (settings: Settings) => call<Snapshot>("save_settings", { settings }),
