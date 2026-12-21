@@ -243,6 +243,13 @@ select {
   padding: 18px 22px 30px;
 }
 
+/* 大窗口下限制内容宽度并居中，避免卡片被拉得过宽 */
+.content > * {
+  max-width: 1160px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
 /* ---------- 通用组件 ---------- */
 .card {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
