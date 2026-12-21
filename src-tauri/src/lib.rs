@@ -298,13 +298,10 @@ async fn failover(handle: &tauri::AppHandle, reason: &str) -> Result<u8, String>
     Err("所有 IP 池均不可用，已回滚到原配置".into())
 }
 
-/// 一键测速：逐个池下载 → 切换 → 热重启 → 探针记延迟，最后恢复原配置。
-/// 返回一句人话总结，供前端直接 toast。
+/// 一键测速：为每个池起一个临时内核实例**并发**测延迟（不影响正在用的连接），
+/// 测完按设置决定是否切到延迟最低的池。返回一句人话总结，供前端直接 toast。
 async fn run_test_all_pools(handle: &tauri::AppHandle) -> Result<String, String> {
     let state = handle.state::<AppState>();
-    if !engine_running(&state) {
-        return Err("内核未运行，请先连接再测速".into());
-    }
     {
         let mut testing = lock(&state.testing);
         if *testing {
@@ -319,73 +316,98 @@ async fn run_test_all_pools(handle: &tauri::AppHandle) -> Result<String, String>
 
 async fn test_all_pools_inner(state: &AppState) -> Result<String, String> {
     let settings = Settings::load();
-    let mode = lock(&state.mode).clone();
-    if mode == "stopped" {
-        return Err("内核未运行，请先连接再测速".into());
-    }
-    let original = settings.current_profile.clone();
     let sources = Sources::load();
     let pools = sources.enabled_pools();
     if pools.is_empty() {
         return Err("没有启用的 IP 池，请到「配置 → IP 源与镜像」中启用".into());
     }
 
-    app_log(state, &format!("开始测速 {} 个 IP 池", pools.len()));
-    let mut best: Option<(String, u64)> = None;
-    let mut ok_count = 0usize;
+    app_log(
+        state,
+        &format!("开始并发测速 {} 个 IP 池（每池独立内核实例）", pools.len()),
+    );
 
-    for pool in &pools {
-        let name = format!("cloud-ip{}", pool.index);
-        if !core::settings::profile_exists(&name) {
-            app_log(state, &format!("{} 本地无配置，先下载", pool.label));
-            if let Err(e) = profile::cloud_update(pool.index).await {
-                app_log(state, &format!("{} 下载失败：{e}", pool.label));
-                record_probe(state, pool.index, &Err(format!("下载失败：{e}")));
-                continue;
-            }
+    // 并发：每个池一个任务，各自起临时内核、各自测，互不等待
+    let mut tasks = Vec::new();
+    for pool in pools.iter().cloned() {
+        let s = settings.clone();
+        tasks.push(tokio::spawn(async move {
+            core::pooltest::test_pool(pool.index, &pool.label, &s).await
+        }));
+    }
+    let mut results: Vec<core::pooltest::Outcome> = Vec::new();
+    for task in tasks {
+        if let Ok(outcome) = task.await {
+            results.push(outcome);
         }
-        let mut s = Settings::load();
-        s.current_profile = name;
-        s.save();
-        stop_inner(state).await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        if let Err(e) = start_inner(state, &mode).await {
-            app_log(state, &format!("{} 启动失败：{e}", pool.label));
-            record_probe(state, pool.index, &Err("启动失败".into()));
-            continue;
-        }
-        let s = Settings::load();
-        let r = probe::through_proxy(s.mixed_port, &s.probe_url, 6000).await;
-        record_probe(state, pool.index, &r);
-        match r {
+    }
+    results.sort_by_key(|o| o.index);
+
+    let mut ok_count = 0usize;
+    let mut best: Option<(u8, String, u64)> = None;
+    for outcome in &results {
+        record_probe(state, outcome.index, &outcome.result);
+        match &outcome.result {
             Ok(delay) => {
                 ok_count += 1;
-                app_log(state, &format!("{} 延迟 {delay}ms", pool.label));
-                if best.as_ref().map(|(_, b)| delay < *b).unwrap_or(true) {
-                    best = Some((pool.label.clone(), delay));
+                app_log(state, &format!("{} 延迟 {delay}ms", outcome.label));
+                if best.as_ref().map(|(_, _, b)| *delay < *b).unwrap_or(true) {
+                    best = Some((outcome.index, outcome.label.clone(), *delay));
                 }
             }
-            Err(e) => app_log(state, &format!("{} 探测失败：{e}", pool.label)),
+            Err(e) => app_log(state, &format!("{} 测速失败：{e}", outcome.label)),
         }
     }
 
-    // 恢复原配置，避免测速改变用户正在用的池
-    let mut s = Settings::load();
-    s.current_profile = original;
-    s.save();
-    stop_inner(state).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    start_inner(state, &mode).await?;
+    // 自动换池开启时，直接选延迟最低的可用池
+    let mut switched = false;
+    if settings.auto_failover {
+        if let Some((index, label, delay)) = best.clone() {
+            let current = current_pool_index(&Settings::load());
+            if current != Some(index) {
+                let mut s = Settings::load();
+                s.current_profile = format!("cloud-ip{index}");
+                s.save();
+                let mode = lock(&state.mode).clone();
+                if mode != "stopped" && engine_running(state) {
+                    stop_inner(state).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    start_inner(state, &mode).await?;
+                }
+                switched = true;
+                app_log(
+                    state,
+                    &format!("按最低延迟切换到 {label}（{delay}ms）"),
+                );
+            }
+        }
+    }
     *lock(&state.last_probe) = Some(std::time::Instant::now());
     *lock(&state.fail_streak) = 0;
 
     let summary = match best {
-        Some((label, delay)) => format!(
-            "已测完 {} 个池，{} 个可通，最快：{label} {delay}ms",
-            pools.len(),
-            ok_count
-        ),
-        None => format!("已测完 {} 个池，全部不通", pools.len()),
+        Some((_, label, delay)) => {
+            if !settings.auto_failover {
+                format!(
+                    "已并发测完 {} 个池，{} 个可通，最快：{label} {delay}ms（自动换池关闭，未切换）",
+                    results.len(),
+                    ok_count
+                )
+            } else if switched {
+                format!(
+                    "已并发测完 {} 个池，{} 个可通，已切到最低延迟的 {label}（{delay}ms）",
+                    results.len(),
+                    ok_count
+                )
+            } else {
+                format!(
+                    "已并发测完 {} 个池，{} 个可通，最低延迟就是当前池 {label}（{delay}ms）",
+                    results.len(),
+                    ok_count
+                )
+            }
+        }
+        None => format!("已并发测完 {} 个池，全部不通", results.len()),
     };
     app_log(state, &summary);
     Ok(summary)

@@ -3,6 +3,7 @@ pub mod controller;
 pub mod engine;
 pub mod net;
 pub mod paths;
+pub mod pooltest;
 pub mod probe;
 pub mod profile;
 pub mod settings;
