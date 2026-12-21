@@ -77,6 +77,23 @@ export default function App() {
   const running = snapshot?.running ?? false;
   const activeProfile = snapshot?.profile ?? "";
 
+  // IP 池被自动切换时给出提示
+  const prevPool = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (!snapshot) return;
+    const current = snapshot.currentPool ?? null;
+    if (
+      prevPool.current !== undefined &&
+      current !== null &&
+      prevPool.current !== current
+    ) {
+      const label =
+        snapshot.pools.find((p) => p.index === current)?.label ?? `IP${current}`;
+      toast(`当前 IP 池已切换为 ${label}`, "ok");
+    }
+    prevPool.current = current;
+  }, [snapshot, toast]);
+
   useEffect(() => {
     if (!running) {
       setProxies(null);
@@ -248,6 +265,17 @@ export default function App() {
               onCloudUpdate={(i) => void wrap(() => api.cloudUpdate(i), `IP${i} 配置已更新`)}
               onImport={(url, name) =>
                 void wrap(() => api.importUrl(url, name || undefined), "订阅已导入")
+              }
+              onProbe={() => void wrap(() => api.probePool(), "探测通过：当前池连接正常")}
+              onFailoverNow={() => void wrap(() => api.autoFailover(), "已切换到可用的 IP 池")}
+              onToggleFailover={(v) =>
+                void wrap(
+                  () => api.saveSettings({ ...snapshot.settings, autoFailover: v }),
+                  v ? "已开启自动换池" : "已关闭自动换池"
+                )
+              }
+              onSaveSources={(sources) =>
+                void wrap(() => api.saveSources(sources), "源配置已保存")
               }
             />
           )}

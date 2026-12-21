@@ -28,6 +28,14 @@ pub struct Settings {
     pub mode: String,
     /// 关闭窗口时是否最小化（预留）
     pub close_to_tray: bool,
+    /// IP 池失效时自动换池
+    pub auto_failover: bool,
+    /// 探针地址（经混合端口请求，能通即视为池健康）
+    pub probe_url: String,
+    /// 巡检间隔（秒）
+    pub probe_interval: u64,
+    /// 连续失败多少次判定该池失效
+    pub fail_threshold: u32,
 }
 
 impl Default for Settings {
@@ -44,6 +52,10 @@ impl Default for Settings {
             current_profile: "default".into(),
             mode: "rule".into(),
             close_to_tray: false,
+            auto_failover: true,
+            probe_url: "http://www.gstatic.com/generate_204".into(),
+            probe_interval: 60,
+            fail_threshold: 3,
         }
     }
 }

@@ -13,6 +13,39 @@ export interface Settings {
   currentProfile: string;
   mode: ClashMode;
   closeToTray: boolean;
+  autoFailover: boolean;
+  probeUrl: string;
+  probeInterval: number;
+  failThreshold: number;
+}
+
+export interface PoolStatus {
+  index: number;
+  label: string;
+  enabled: boolean;
+  active: boolean;
+  tested: boolean;
+  healthy: boolean;
+  delay: number;
+  checkedAt: number;
+  message: string;
+}
+
+export interface SourceMirror {
+  url: string;
+  enabled: boolean;
+}
+
+export interface SourcePool {
+  index: number;
+  label: string;
+  path: string;
+  enabled: boolean;
+}
+
+export interface Sources {
+  mirrors: SourceMirror[];
+  pools: SourcePool[];
 }
 
 export interface ProfileItem {
@@ -46,6 +79,9 @@ export interface Snapshot {
   paths: Paths;
   logTail: string[];
   appVersion: string;
+  currentPool?: number | null;
+  pools: PoolStatus[];
+  sources: Sources;
 }
 
 export interface Traffic {

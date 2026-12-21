@@ -15,6 +15,9 @@ runtime/**/*.log
 Browser/
 chrome-user-data/
 profiles/*.bak
+# 云端 IP 池配置属于运行时数据，不入库
+profiles/cloud-ip*.yaml
+profiles/cloud-ip*.url
 *.tmp
 
 # 系统文件

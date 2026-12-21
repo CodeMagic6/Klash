@@ -913,6 +913,88 @@ select {
   opacity: 0.5;
   cursor: not-allowed;
 }
+.ip-tile .ip-state {
+  font-variant-numeric: tabular-nums;
+}
+.ip-tile.healthy {
+  border-color: rgba(31, 209, 169, 0.35);
+}
+.ip-tile.healthy .ip-state {
+  color: #8ef0d5;
+}
+.ip-tile.failed {
+  border-color: rgba(255, 107, 107, 0.4);
+  background: rgba(255, 107, 107, 0.06);
+}
+.ip-tile.failed .ip-state {
+  color: #ffb3b3;
+}
+.ip-tile.off {
+  opacity: 0.45;
+}
+.ip-tile.active {
+  box-shadow: inset 0 0 0 1px rgba(31, 209, 169, 0.35);
+}
+.ip-tag {
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #9df3dc;
+  background: rgba(31, 209, 169, 0.16);
+}
+
+.head-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.source-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+}
+.source-section + .source-section {
+  border-top: 1px solid var(--border);
+}
+.source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.source-head h4 {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.source-row .input {
+  flex: 1;
+}
+.input.tiny {
+  flex: 0 0 84px;
+  width: 84px;
+}
+.source-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
 
 /* ---------- 日志页 ---------- */
 .log-page {

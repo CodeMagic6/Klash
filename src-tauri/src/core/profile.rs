@@ -113,21 +113,23 @@ pub fn delete(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 云端 IP 更新（沿用原版 ChromeGo 的 ip_1~ip_6 更新源）
-pub fn cloud_urls(index: u8) -> Vec<String> {
-    vec![
-        format!(
-            "https://gitlab.com/free9999/ipupdate/-/raw/master/backup/img/1/2/ipp/clash.meta2/{index}/config.yaml"
-        ),
-        format!(
-            "https://www.67867867.xyz/Alvin9999/PAC/refs/heads/master/backup/img/1/2/ipp/clash.meta2/{index}/config.yaml"
-        ),
-    ]
-}
-
+/// 云端 IP 更新（默认沿用原版 ChromeGo 的 ip_1~ip_6 更新源，
+/// 具体镜像与池可在「配置 → IP 源与镜像」里增删启停）
 pub async fn cloud_update(index: u8) -> Result<ProfileItem, String> {
-    if !(1..=6).contains(&index) {
-        return Err("IP 序号需在 1~6 之间".into());
+    if !(1..=99).contains(&index) {
+        return Err("IP 池编号无效".into());
+    }
+    let sources = super::sources::Sources::load();
+    match sources.pool(index) {
+        Some(pool) if !pool.enabled => {
+            return Err(format!("{} 已停用，请先在「配置」页启用", pool.label))
+        }
+        None => return Err(format!("IP{index} 不在源列表中，请到「配置」页添加")),
+        _ => {}
+    }
+    let urls = sources.urls_for(index);
+    if urls.is_empty() {
+        return Err("没有可用的下载镜像，请到「配置 → IP 源与镜像」中添加或启用镜像".into());
     }
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -137,7 +139,7 @@ pub async fn cloud_update(index: u8) -> Result<ProfileItem, String> {
         .map_err(|e| e.to_string())?;
 
     let mut last_err = String::from("云端配置更新失败");
-    for url in cloud_urls(index) {
+    for url in urls {
         match client.get(&url).send().await {
             Ok(resp) if resp.status().is_success() => match resp.text().await {
                 Ok(text) if text.contains("proxies") => {

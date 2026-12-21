@@ -104,6 +104,57 @@ export default function SettingsPage({
 
       <div className="card">
         <div className="card-head">
+          <h3>IP 池健康检测</h3>
+          <span className="hint">探针只作判据，失效时才自动换池</span>
+        </div>
+        <div className="form-grid">
+          <label className="row">
+            <span>失效后自动换池</span>
+            <Switch
+              checked={form.autoFailover}
+              onChange={(v) => patch({ autoFailover: v })}
+            />
+          </label>
+          <label>
+            <span>连续失败阈值</span>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={10}
+              value={form.failThreshold}
+              onChange={(e) => patch({ failThreshold: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            <span>巡检间隔（秒）</span>
+            <input
+              className="input"
+              type="number"
+              min={15}
+              max={3600}
+              value={form.probeInterval}
+              onChange={(e) => patch({ probeInterval: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            <span>探针地址</span>
+            <input
+              className="input wide"
+              value={form.probeUrl}
+              onChange={(e) => patch({ probeUrl: e.target.value })}
+            />
+          </label>
+        </div>
+        <p className="note">
+          探针经内核代理端口请求（默认 <code>generate_204</code>），返回 204/200 视为当前池健康；
+          连续失败达到阈值后自动跳过当前池，按「配置 → IP 源与镜像」的顺序下载、校验并热重启。
+          建议探针间隔不要小于 30 秒，避免频繁打流量。
+        </p>
+      </div>
+
+      <div className="card">
+        <div className="card-head">
           <h3>浏览器</h3>
           <span className="hint">保留原版 ChromeGo 的一键开浏览器行为</span>
         </div>

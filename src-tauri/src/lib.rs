@@ -10,8 +10,10 @@ use core::config;
 use core::controller::Controller;
 use core::engine;
 use core::paths;
+use core::probe::{self, CachedProbe};
 use core::profile::{self, ProfileItem};
 use core::settings::Settings;
+use core::sources::Sources;
 use core::sysproxy;
 use core::traffic::{self, Traffic};
 use core::tun;
@@ -24,6 +26,22 @@ struct PathsDto {
     core: String,
     profiles: String,
     work: String,
+}
+
+/// 单个 IP 池的展示状态
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PoolStatus {
+    index: u8,
+    label: String,
+    enabled: bool,
+    /// 当前正在使用的池
+    active: bool,
+    tested: bool,
+    healthy: bool,
+    delay: u64,
+    checked_at: u64,
+    message: String,
 }
 
 #[derive(Serialize)]
@@ -44,6 +62,10 @@ struct Snapshot {
     paths: PathsDto,
     log_tail: Vec<String>,
     app_version: String,
+    /// 当前使用的 IP 池编号（cloud-ipN 时才有）
+    current_pool: Option<u8>,
+    pools: Vec<PoolStatus>,
+    sources: Sources,
 }
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,6 +121,8 @@ async fn build_snapshot(state: &AppState) -> Snapshot {
     let uptime = lock(&state.started)
         .map(|t| t.elapsed().as_secs())
         .unwrap_or(0);
+    let sources = Sources::load();
+    let current_pool = current_pool_index(&settings);
 
     Snapshot {
         running,
@@ -111,7 +135,7 @@ async fn build_snapshot(state: &AppState) -> Snapshot {
         profile: settings.current_profile.clone(),
         profiles: profile::list(),
         uptime,
-        settings,
+        settings: settings.clone(),
         paths: PathsDto {
             root: paths::app_root().display().to_string(),
             core: paths::core_dir().display().to_string(),
@@ -120,7 +144,190 @@ async fn build_snapshot(state: &AppState) -> Snapshot {
         },
         log_tail: log_tail(state, 80),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        current_pool,
+        pools: {
+            let cache = lock(&state.pools);
+            sources
+                .pools
+                .iter()
+                .map(|p| {
+                    let c = cache.get(&p.index).cloned().unwrap_or_default();
+                    PoolStatus {
+                        index: p.index,
+                        label: p.label.clone(),
+                        enabled: p.enabled,
+                        active: current_pool == Some(p.index),
+                        tested: c.tested,
+                        healthy: c.healthy,
+                        delay: c.delay,
+                        checked_at: c.checked_at,
+                        message: c.message,
+                    }
+                })
+                .collect()
+        },
+        sources,
     }
+}
+
+fn current_pool_index(settings: &Settings) -> Option<u8> {
+    settings
+        .current_profile
+        .strip_prefix("cloud-ip")
+        .and_then(|s| s.parse::<u8>().ok())
+}
+
+fn record_probe(state: &AppState, index: u8, result: &Result<u64, String>) {
+    let now = probe::unix_now();
+    let probe = match result {
+        Ok(delay) => CachedProbe {
+            tested: true,
+            healthy: true,
+            delay: *delay,
+            checked_at: now,
+            message: String::new(),
+        },
+        Err(e) => CachedProbe {
+            tested: true,
+            healthy: false,
+            delay: 0,
+            checked_at: now,
+            message: e.clone(),
+        },
+    };
+    lock(&state.pools).insert(index, probe);
+}
+
+/// 经混合端口打一次探针，结果记入当前池；失败时累加连续失败计数
+async fn probe_now(state: &AppState, settings: &Settings) -> Result<u64, String> {
+    if !engine_running(state) {
+        return Err("内核未运行，无法探测".into());
+    }
+    *lock(&state.last_probe) = Some(std::time::Instant::now());
+    let result = probe::through_proxy(settings.mixed_port, &settings.probe_url, 6000).await;
+    if let Some(index) = current_pool_index(settings) {
+        record_probe(state, index, &result);
+    }
+    match &result {
+        Ok(delay) => {
+            *lock(&state.fail_streak) = 0;
+            app_log(state, &format!("IP 池探测正常：{delay}ms"));
+            Ok(*delay)
+        }
+        Err(e) => {
+            let streak = {
+                let mut g = lock(&state.fail_streak);
+                *g += 1;
+                *g
+            };
+            app_log(
+                state,
+                &format!("IP 池探测失败（{streak}/{}）：{e}", settings.fail_threshold.max(1)),
+            );
+            Err(e.clone())
+        }
+    }
+}
+
+/// 换池：跳过当前池，按源列表顺序下载 → 校验 → 热重启 → 复测。
+/// 全部失败则回滚到原配置。
+async fn failover(handle: &tauri::AppHandle, reason: &str) -> Result<u8, String> {
+    let state = handle.state::<AppState>();
+    if !engine_running(&state) {
+        return Err("内核未运行，无法换池".into());
+    }
+    let settings = Settings::load();
+    let original = settings.current_profile.clone();
+    let current = current_pool_index(&settings);
+    let sources = Sources::load();
+    let order: Vec<u8> = sources.enabled_pools().iter().map(|p| p.index).collect();
+    if order.len() < 2 {
+        return Err("启用的 IP 池不足 2 个，无法切换".into());
+    }
+    let start = current
+        .and_then(|c| order.iter().position(|&x| x == c))
+        .map(|p| p + 1)
+        .unwrap_or(0);
+    let mode = lock(&state.mode).clone();
+
+    for step in 0..order.len() {
+        let index = order[(start + step) % order.len()];
+        if current == Some(index) {
+            continue;
+        }
+        let label = sources
+            .pool(index)
+            .map(|p| p.label.clone())
+            .unwrap_or_else(|| format!("IP{index}"));
+        app_log(&state, &format!("自动换池：尝试 {label}（{reason}）"));
+        if let Err(e) = profile::cloud_update(index).await {
+            app_log(&state, &format!("{label} 下载失败：{e}"));
+            continue;
+        }
+        let mut s = Settings::load();
+        s.current_profile = format!("cloud-ip{index}");
+        s.save();
+        stop_inner(&state).await;
+        if let Err(e) = start_inner(&state, &mode).await {
+            app_log(&state, &format!("{label} 启动失败：{e}"));
+            continue;
+        }
+        let settings = Settings::load();
+        let result = probe::through_proxy(settings.mixed_port, &settings.probe_url, 6000).await;
+        record_probe(&state, index, &result);
+        *lock(&state.last_probe) = Some(std::time::Instant::now());
+        match result {
+            Ok(delay) => {
+                *lock(&state.fail_streak) = 0;
+                app_log(&state, &format!("已切换到 {label}，复测正常：{delay}ms"));
+                return Ok(index);
+            }
+            Err(e) => {
+                app_log(&state, &format!("{label} 复测失败：{e}"));
+            }
+        }
+    }
+
+    // 全部失败：回滚到原配置
+    app_log(&state, "所有启用的 IP 池均不可用，回滚到原配置");
+    let mut s = Settings::load();
+    s.current_profile = original;
+    s.save();
+    stop_inner(&state).await;
+    let _ = start_inner(&state, &mode).await;
+    Err("所有 IP 池均不可用，已回滚到原配置".into())
+}
+
+/// 后台巡检：按间隔探测当前池，连续失败达到阈值后自动换池
+fn spawn_watchdog(handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let settings = Settings::load();
+            let state = handle.state::<AppState>();
+            if !settings.auto_failover || !engine_running(&state) {
+                *lock(&state.fail_streak) = 0;
+                continue;
+            }
+            let interval = settings.probe_interval.clamp(15, 3600);
+            let due = lock(&state.last_probe)
+                .map(|t| t.elapsed().as_secs() >= interval)
+                .unwrap_or(true);
+            if !due {
+                continue;
+            }
+            if probe_now(&state, &settings).await.is_err() {
+                let streak = *lock(&state.fail_streak);
+                if streak >= settings.fail_threshold.max(1) {
+                    *lock(&state.fail_streak) = 0;
+                    app_log(&state, "连续探测失败，触发自动换池");
+                    if let Err(e) = failover(&handle, "连续探测失败").await {
+                        app_log(&state, &format!("自动换池未成功：{e}"));
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// 启动内核（内部实现，命令与配置切换共用）
@@ -221,6 +428,8 @@ async fn stop_inner(state: &AppState) {
     sysproxy::disable();
     *lock(&state.mode) = "stopped".into();
     *lock(&state.started) = None;
+    *lock(&state.last_probe) = None;
+    *lock(&state.fail_streak) = 0;
     app_log(state, "已停止内核并还原系统代理");
     if was_tun {
         // 等虚拟网卡彻底释放，避免下次启动 TUN 时残留导致创建失败
@@ -359,6 +568,56 @@ async fn cloud_update(state: State<'_, AppState>, index: u8) -> Result<Snapshot,
     let mut settings = Settings::load();
     settings.current_profile = format!("cloud-ip{index}");
     settings.save();
+
+    // 运行中则热重启内核并立刻复测这个池
+    let mode = lock(&state.mode).clone();
+    if engine_running(&state) && mode != "stopped" {
+        stop_inner(&state).await;
+        start_inner(&state, &mode).await?;
+        let settings = Settings::load();
+        let _ = probe_now(&state, &settings).await;
+    }
+    Ok(build_snapshot(&state).await)
+}
+
+/// 手动探测当前 IP 池
+#[tauri::command]
+async fn probe_pool(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let settings = Settings::load();
+    probe_now(&state, &settings).await?;
+    Ok(build_snapshot(&state).await)
+}
+
+/// 立即换池（跳过当前池，逐个尝试）
+#[tauri::command]
+async fn auto_failover_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Snapshot, String> {
+    failover(&app, "手动触发").await?;
+    Ok(build_snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn list_sources() -> Result<Sources, String> {
+    Ok(Sources::load())
+}
+
+#[tauri::command]
+async fn save_sources(state: State<'_, AppState>, mut sources: Sources) -> Result<Snapshot, String> {
+    sources.normalize();
+    if sources.pools.is_empty() {
+        return Err("至少要保留一个 IP 池".into());
+    }
+    sources.save();
+    app_log(
+        &state,
+        &format!(
+            "源列表已更新：{} 个池 / {} 个镜像",
+            sources.pools.len(),
+            sources.mirrors.len()
+        ),
+    );
     Ok(build_snapshot(&state).await)
 }
 
@@ -471,6 +730,9 @@ pub fn run() {
             let _ = config::sync_core_assets();
             sysproxy::cleanup_stale();
 
+            // IP 池巡检：探测失效时自动换池
+            spawn_watchdog(app.handle().clone());
+
             // 由 UAC 提权重启时带 --autotun，直接拉起 TUN
             if std::env::args().any(|a| a == "--autotun") {
                 let handle = app.handle().clone();
@@ -498,6 +760,10 @@ pub fn run() {
             delete_profile,
             use_profile,
             cloud_update,
+            probe_pool,
+            auto_failover_now,
+            list_sources,
+            save_sources,
             save_settings,
             get_traffic,
             clear_log,

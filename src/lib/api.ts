@@ -1,13 +1,27 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ProxiesResponse, Settings, Snapshot, Traffic } from "./types";
+import type { ProxiesResponse, Settings, Snapshot, Sources, Traffic } from "./types";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const mockSources: Sources = {
+  mirrors: [
+    { url: "https://gitlab.com/free9999/ipupdate/-/raw/master", enabled: true },
+    { url: "https://www.67867867.xyz/Alvin9999/PAC/refs/heads/master", enabled: true },
+  ],
+  pools: [1, 2, 3, 4, 5, 6].map((index) => ({
+    index,
+    label: `IP${index}`,
+    path: "/backup/img/1/2/ipp/clash.meta2/{index}/config.yaml",
+    enabled: true,
+  })),
+};
 
 /** 浏览器预览用的假数据（不在 Tauri 内运行时启用，便于 UI 调试） */
 const mockState = {
   running: false,
   mode: "stopped" as Snapshot["mode"],
   traffic: { up: 0, down: 0, totalUp: 0, totalDown: 0, connections: 0 } as Traffic,
+  sources: mockSources,
   settings: {
     mixedPort: 7890,
     controllerPort: 9090,
@@ -17,9 +31,13 @@ const mockState = {
     browserUrl: "https://www.google.com",
     tunStack: "gvisor",
     tunMtu: 1500,
-    currentProfile: "default",
+    currentProfile: "cloud-ip1",
     mode: "rule",
     closeToTray: false,
+    autoFailover: true,
+    probeUrl: "http://www.gstatic.com/generate_204",
+    probeInterval: 60,
+    failThreshold: 3,
   } as Settings,
 };
 
@@ -43,6 +61,7 @@ const mockProfiles = [
 ];
 
 function mockSnapshot(): Snapshot {
+  const current = Number((mockState.settings.currentProfile.match(/cloud-ip(\d+)/) || [])[1]) || null;
   return {
     running: mockState.running,
     mode: mockState.mode,
@@ -69,6 +88,19 @@ function mockSnapshot(): Snapshot {
       "time=\"2026-12-21T12:00:01Z\" level=info msg=\"TUN adapter created: Klash\"",
     ],
     appVersion: "0.1.0",
+    currentPool: current,
+    pools: mockState.sources.pools.map((p) => ({
+      index: p.index,
+      label: p.label,
+      enabled: p.enabled,
+      active: p.index === current,
+      tested: p.enabled,
+      healthy: p.index === current,
+      delay: p.index === current ? 186 : 0,
+      checkedAt: Math.floor(Date.now() / 1000),
+      message: "",
+    })),
+    sources: mockState.sources,
   };
 }
 
@@ -134,6 +166,21 @@ async function mockCall<T>(cmd: string, args?: Record<string, unknown>): Promise
     case "test_delay":
       await new Promise((r) => setTimeout(r, 300));
       return (80 + Math.floor(Math.random() * 220)) as T;
+    case "probe_pool":
+      await new Promise((r) => setTimeout(r, 300));
+      return mockSnapshot() as T;
+    case "auto_failover_now":
+      await new Promise((r) => setTimeout(r, 600));
+      mockState.settings.currentProfile = "cloud-ip2";
+      return mockSnapshot() as T;
+    case "list_sources":
+      return mockState.sources as T;
+    case "save_sources":
+      mockState.sources = args?.sources as Sources;
+      return mockSnapshot() as T;
+    case "cloud_update":
+      mockState.settings.currentProfile = `cloud-ip${args?.index as number}`;
+      return mockSnapshot() as T;
     default:
       return true as T;
   }
@@ -159,6 +206,10 @@ export const api = {
   deleteProfile: (name: string) => call<Snapshot>("delete_profile", { name }),
   useProfile: (name: string) => call<Snapshot>("use_profile", { name }),
   cloudUpdate: (index: number) => call<Snapshot>("cloud_update", { index }),
+  probePool: () => call<Snapshot>("probe_pool"),
+  autoFailover: () => call<Snapshot>("auto_failover_now"),
+  sources: () => call<Sources>("list_sources"),
+  saveSources: (sources: Sources) => call<Snapshot>("save_sources", { sources }),
   saveSettings: (settings: Settings) => call<Snapshot>("save_settings", { settings }),
   clearLog: () => call<void>("clear_log"),
   relaunchElevated: (mode?: string) => call<void>("relaunch_elevated", { mode: mode ?? null }),
