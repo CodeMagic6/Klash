@@ -824,6 +824,9 @@ pub fn run() {
             let state = app.state::<AppState>();
             traffic::spawn(state.traffic.clone());
             let _ = config::sync_core_assets();
+            // 上次异常退出（崩溃/被强杀）可能留下内核进程占着 7890，先按路径精确清理掉
+            #[cfg(windows)]
+            engine::kill_stale(&paths::core_exe());
             sysproxy::cleanup_stale();
 
             // IP 池巡检：探测失效时自动换池

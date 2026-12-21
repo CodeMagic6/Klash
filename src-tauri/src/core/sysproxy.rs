@@ -70,16 +70,76 @@ pub fn capture_backup() -> ProxyBackup {
     backup
 }
 
+/// 用 WinINet 的「按连接」接口写入代理设置。
+/// 只改 ProxyEnable/ProxyServer 两个注册表值，Windows 的「Internet 选项 → 连接 →
+/// 局域网设置」以及一部分程序读的是 Connections\DefaultConnectionSettings 里的连接配置，
+/// 所以必须再走一次 INTERNET_OPTION_PER_CONNECTION_OPTION 才算真正生效。
+#[cfg(windows)]
+fn apply_per_connection(enable: bool, server: &str, bypass: &str) {
+    use windows_sys::Win32::Networking::WinInet::{
+        InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_PER_CONN_FLAGS,
+        INTERNET_PER_CONN_OPTIONW, INTERNET_PER_CONN_OPTIONW_0, INTERNET_PER_CONN_OPTION_LISTW,
+        INTERNET_PER_CONN_PROXY_BYPASS, INTERNET_PER_CONN_PROXY_SERVER, PROXY_TYPE_DIRECT,
+        PROXY_TYPE_PROXY,
+    };
+
+    let mut server_w: Vec<u16> = server.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut bypass_w: Vec<u16> = bypass.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut options = [
+            INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_FLAGS,
+                Value: INTERNET_PER_CONN_OPTIONW_0 {
+                    dwValue: if enable {
+                        PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
+                    } else {
+                        PROXY_TYPE_DIRECT
+                    },
+                },
+            },
+            INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_PROXY_SERVER,
+                Value: INTERNET_PER_CONN_OPTIONW_0 {
+                    pszValue: server_w.as_mut_ptr(),
+                },
+            },
+            INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_PROXY_BYPASS,
+                Value: INTERNET_PER_CONN_OPTIONW_0 {
+                    pszValue: bypass_w.as_mut_ptr(),
+                },
+            },
+        ];
+        let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+            dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            // 空指针表示「默认连接」，即 Internet 选项里那组局域网设置
+            pszConnection: std::ptr::null_mut(),
+            dwOptionCount: options.len() as u32,
+            dwOptionError: 0,
+            pOptions: options.as_mut_ptr(),
+        };
+        InternetSetOptionW(
+            std::ptr::null(),
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            &mut list as *mut _ as *const std::ffi::c_void,
+            std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+        );
+    }
+}
+
 /// 开启系统代理
 pub fn enable(port: u16) -> Result<(), String> {
     let backup = capture_backup();
     let key = open_key()?;
     key.set_value("ProxyEnable", &1u32)
         .map_err(|e| format!("设置 ProxyEnable 失败：{e}"))?;
-    key.set_value("ProxyServer", &format!("127.0.0.1:{port}"))
+    let server = format!("127.0.0.1:{port}");
+    key.set_value("ProxyServer", &server)
         .map_err(|e| format!("设置 ProxyServer 失败：{e}"))?;
     key.set_value("ProxyOverride", &BYPASS.to_string())
         .map_err(|e| format!("设置 ProxyOverride 失败：{e}"))?;
+    #[cfg(windows)]
+    apply_per_connection(true, &server, BYPASS);
     notify_change();
 
     let mut saved = backup;
@@ -92,17 +152,21 @@ pub fn enable(port: u16) -> Result<(), String> {
 
 /// 还原系统代理
 pub fn restore(backup: &ProxyBackup) {
+    let enable = backup.enable.unwrap_or(0) == 1;
+    let server = backup.server.clone().unwrap_or_default();
+    let bypass = backup.bypass.clone().unwrap_or_else(|| BYPASS.to_string());
     if let Ok(key) = open_key() {
-        let enable = backup.enable.unwrap_or(0);
-        let _ = key.set_value("ProxyEnable", &enable);
+        let _ = key.set_value("ProxyEnable", &backup.enable.unwrap_or(0));
         if let Some(server) = &backup.server {
             let _ = key.set_value("ProxyServer", server);
         }
         if let Some(bypass) = &backup.bypass {
             let _ = key.set_value("ProxyOverride", bypass);
         }
-        notify_change();
     }
+    #[cfg(windows)]
+    apply_per_connection(enable, &server, &bypass);
+    notify_change();
     if let Ok(mut saved) = serde_json::from_str::<ProxyBackup>(
         &std::fs::read_to_string(paths::proxy_backup_file()).unwrap_or_default(),
     ) {
