@@ -170,11 +170,3 @@ pub fn sync_core_assets() -> Result<(), String> {
     }
     Ok(())
 }
-
-/// TUN 模式前置检查
-pub fn check_tun_ready() -> Result<(), String> {
-    if !super::paths::wintun_dll().exists() {
-        return Err("缺少 wintun.dll（TUN 模块依赖），请把 wintun.dll 放到 runtime/core/ 下".into());
-    }
-    Ok(())
-}

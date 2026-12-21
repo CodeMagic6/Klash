@@ -61,6 +61,15 @@ fn log_tail(state: &AppState, n: usize) -> Vec<String> {
         .collect::<Vec<String>>()
 }
 
+/// 记录 Klash 自身的操作日志，便于排查启动流程卡在哪一步
+fn app_log(state: &AppState, msg: &str) {
+    let mut guard = lock(&state.log);
+    guard.push_back(format!("[klash] {msg}"));
+    while guard.len() > 600 {
+        guard.pop_front();
+    }
+}
+
 fn engine_running(state: &AppState) -> bool {
     let mut guard = lock(&state.engine);
     if let Some(child) = guard.as_mut() {
@@ -119,16 +128,33 @@ async fn start_inner(state: &AppState, mode: &str) -> Result<(), String> {
     if engine_running(state) {
         return Err("内核已在运行，请先停止".into());
     }
-    let settings = Settings::load();
+    let mut settings = Settings::load();
     settings.validate()?;
     let tun_mode = mode == "tun";
     if tun_mode {
-        if !tun::is_elevated() {
-            return Err("NEED_ELEVATION".into());
-        }
-        config::check_tun_ready()?;
+        // 校验 wintun.dll + 管理员权限（未提权时返回 NEED_ELEVATION）
+        tun::preflight()?;
     }
+
+    // 端口占用检查：混合端口冲突直接报错，控制器端口冲突则自动避让
+    if core::net::port_in_use(settings.mixed_port) {
+        return Err(format!(
+            "混合端口 {} 已被其他程序占用，请到「设置」更换端口",
+            settings.mixed_port
+        ));
+    }
+    if core::net::port_in_use(settings.controller_port) {
+        match core::net::find_free_port(settings.controller_port + 1, 30) {
+            Some(free) => {
+                settings.controller_port = free;
+                settings.save();
+            }
+            None => return Err("找不到可用的控制器端口，请到「设置」中手动指定".into()),
+        }
+    }
+
     config::sync_core_assets()?;
+    app_log(state, &format!("生成工作配置（TUN={tun_mode}）"));
     let cfg_path = config::write_work_config(&settings, tun_mode)?;
 
     let child = engine::spawn(
@@ -138,6 +164,7 @@ async fn start_inner(state: &AppState, mode: &str) -> Result<(), String> {
         state.log.clone(),
     )?;
     *lock(&state.engine) = Some(child);
+    app_log(state, "内核进程已创建，等待控制器就绪");
 
     let ctl = Controller::from_settings(&settings);
     if let Err(e) = ctl.wait_ready(15_000).await {
@@ -145,20 +172,38 @@ async fn start_inner(state: &AppState, mode: &str) -> Result<(), String> {
         if let Some(mut child) = lock(&state.engine).take() {
             engine::kill(&mut child);
         }
+        app_log(state, &format!("内核启动失败：{e}"));
         return Err(format!(
             "内核启动失败：{e}\n--- 内核日志 ---\n{}",
             tail.join("\n")
         ));
     }
+    app_log(state, &format!("控制器就绪：{}", ctl.base));
 
     if tun_mode {
+        app_log(state, "等待 TUN 虚拟网卡创建...");
+        if !tun::wait_adapter(20_000).await {
+            let tail = log_tail(state, 12);
+            if let Some(mut child) = lock(&state.engine).take() {
+                engine::kill(&mut child);
+            }
+            app_log(state, "TUN 虚拟网卡创建失败");
+            return Err(format!(
+                "TUN 虚拟网卡未能创建：可能是上一次异常退出残留了 wintun 网卡，\n请重启网络适配器或重启电脑后再试。\n--- 内核日志 ---\n{}",
+                tail.join("\n")
+            ));
+        }
         sysproxy::disable();
+        app_log(state, "TUN 模式：虚拟网卡已就绪，系统代理已关闭");
     } else {
+        app_log(state, &format!("正在写入系统代理 127.0.0.1:{}", settings.mixed_port));
         sysproxy::enable(settings.mixed_port)?;
+        app_log(state, "系统代理已生效");
     }
 
     *lock(&state.mode) = mode.to_string();
     *lock(&state.started) = Some(std::time::Instant::now());
+    app_log(state, &format!("内核已就绪，当前模式：{mode}"));
 
     let _ = ctl.set_mode(&settings.mode).await;
 
@@ -168,13 +213,20 @@ async fn start_inner(state: &AppState, mode: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn stop_inner(state: &AppState) {
+async fn stop_inner(state: &AppState) {
+    let was_tun = lock(&state.mode).clone() == "tun";
     if let Some(mut child) = lock(&state.engine).take() {
         engine::kill(&mut child);
     }
     sysproxy::disable();
     *lock(&state.mode) = "stopped".into();
     *lock(&state.started) = None;
+    app_log(state, "已停止内核并还原系统代理");
+    if was_tun {
+        // 等虚拟网卡彻底释放，避免下次启动 TUN 时残留导致创建失败
+        tun::wait_adapter_gone(6_000).await;
+        app_log(state, "虚拟网卡已释放");
+    }
 }
 
 #[tauri::command]
@@ -190,7 +242,7 @@ async fn start_engine(state: State<'_, AppState>, mode: String) -> Result<Snapsh
 
 #[tauri::command]
 async fn stop_engine(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    stop_inner(&state);
+    stop_inner(&state).await;
     Ok(build_snapshot(&state).await)
 }
 
@@ -295,7 +347,7 @@ async fn use_profile(state: State<'_, AppState>, name: String) -> Result<Snapsho
     // 运行中则热重启内核以应用新配置
     let mode = lock(&state.mode).clone();
     if engine_running(&state) && mode != "stopped" {
-        stop_inner(&state);
+        stop_inner(&state).await;
         start_inner(&state, &mode).await?;
     }
     Ok(build_snapshot(&state).await)
@@ -410,12 +462,7 @@ pub fn run() {
         .manage(AppState::new())
         .setup(|app| {
             let state = app.state::<AppState>();
-            let settings = Settings::load();
-            traffic::spawn(
-                settings.controller_port,
-                settings.secret.clone(),
-                state.traffic.clone(),
-            );
+            traffic::spawn(state.traffic.clone());
             let _ = config::sync_core_assets();
             sysproxy::cleanup_stale();
             Ok(())
@@ -446,7 +493,7 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 let state = app_handle.state::<AppState>();
-                stop_inner(&state);
+                tauri::async_runtime::block_on(stop_inner(&state));
             }
         });
 }

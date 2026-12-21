@@ -60,11 +60,6 @@ pub fn work_config() -> PathBuf {
     work_dir().join("config.yaml")
 }
 
-/// 内核日志（持久化）
-pub fn core_log() -> PathBuf {
-    work_dir().join("core.log")
-}
-
 /// 应用设置
 pub fn settings_file() -> PathBuf {
     work_dir().join("settings.json")

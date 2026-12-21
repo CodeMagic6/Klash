@@ -179,7 +179,9 @@ export default function App() {
     ? "未连接"
     : snapshot.mode === "tun"
     ? "TUN 模式运行中"
-    : "系统代理运行中";
+    : snapshot.mode === "proxy"
+    ? "系统代理运行中"
+    : "启动中...";
 
   return (
     <div className="app">

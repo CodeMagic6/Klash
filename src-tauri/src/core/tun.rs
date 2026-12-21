@@ -84,3 +84,48 @@ pub fn preflight() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// 虚拟网卡是否已经创建（mihomo 默认网卡名为 Meta）
+pub fn adapter_exists() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("netsh")
+            .args(["interface", "show", "interface"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).contains("Meta"),
+            // 查询失败时不阻塞用户，交给后续日志判断
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 等待虚拟网卡就绪（TUN 模式启动后网卡创建需要一点时间）
+pub async fn wait_adapter(timeout_ms: u64) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < timeout_ms as u128 {
+        if adapter_exists() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    false
+}
+
+/// 等待虚拟网卡释放（避免下次启动 TUN 时残留网卡导致创建失败）
+pub async fn wait_adapter_gone(timeout_ms: u64) {
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < timeout_ms as u128 {
+        if !adapter_exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}

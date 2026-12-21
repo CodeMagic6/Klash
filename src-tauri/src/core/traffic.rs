@@ -22,10 +22,15 @@ pub struct Traffic {
 pub type TrafficShared = Arc<Mutex<Traffic>>;
 
 /// 订阅 mihomo /traffic WebSocket，把实时速率写入共享状态
-pub fn spawn(port: u16, secret: String, shared: TrafficShared) {
+pub fn spawn(shared: TrafficShared) {
     tauri::async_runtime::spawn(async move {
-        let url = format!("ws://127.0.0.1:{port}/traffic?token={secret}");
         loop {
+            // 每次重连都读取最新设置，兼容控制器端口自动避让
+            let settings = crate::core::settings::Settings::load();
+            let url = format!(
+                "ws://127.0.0.1:{}/traffic?token={}",
+                settings.controller_port, settings.secret
+            );
             match connect_async(&url).await {
                 Ok((mut ws, _)) => {
                     while let Some(Ok(msg)) = ws.next().await {
