@@ -59,8 +59,12 @@ Klash/
 ```bash
 npm install
 npm run tauri:dev      # 开发调试
-npm run tauri:build    # 打包（--no-bundle，输出 src-tauri/target/release/Klash.exe）
+npm run tauri:build    # 打包（--no-bundle，输出 src-tauri/target/release/klash.exe）
 ```
+
+> 发布版必须通过 `tauri build`（或 `cargo build --release --features custom-protocol`）构建，
+> 否则不会内嵌前端产物，程序会去连开发服务器。
+> 一键脚本：`powershell -ExecutionPolicy Bypass -File scripts/build.ps1`，产物会复制为根目录 `Klash.exe`。
 
 ## TUN 模块说明
 
@@ -79,4 +83,6 @@ npm run tauri:build    # 打包（--no-bundle，输出 src-tauri/target/release/
 ## 说明
 
 - UI 布局参考了 clash-verge-rev 的信息架构（侧边栏 + 状态环 + 代理组卡片），但代码为独立实现，配色与组件风格做了差异化处理。
+- **与其它代理软件共存**：Klash 的系统代理模式会写入 Windows 系统代理（并备份原值，断开时还原）。如果本机同时运行 Clash Verge 等工具，两者会争夺系统代理，建议只保留一个在「系统代理」模式，另一个用 TUN 或关闭。
+- **TUN 偶发失败**：若提示「虚拟网卡未能创建」，通常是上一次异常退出残留了 wintun 网卡，重启网络适配器或重启电脑即可恢复。
 - 仅用于个人学习与网络连通性研究，请遵守所在地区法律法规。

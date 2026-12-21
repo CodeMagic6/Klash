@@ -394,8 +394,13 @@ async fn clear_log(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn relaunch_elevated() -> Result<(), String> {
-    tun::relaunch_elevated(&["--elevated".to_string()])
+async fn relaunch_elevated(mode: Option<String>) -> Result<(), String> {
+    let mut args = vec!["--elevated".to_string()];
+    if mode.as_deref() == Some("tun") {
+        // 提权重启后自动开启 TUN，避免用户还要再点一次
+        args.push("--autotun".to_string());
+    }
+    tun::relaunch_elevated(&args)
 }
 
 #[tauri::command]
@@ -465,6 +470,18 @@ pub fn run() {
             traffic::spawn(state.traffic.clone());
             let _ = config::sync_core_assets();
             sysproxy::cleanup_stale();
+
+            // 由 UAC 提权重启时带 --autotun，直接拉起 TUN
+            if std::env::args().any(|a| a == "--autotun") {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    let state = handle.state::<AppState>();
+                    if let Err(e) = start_inner(&state, "tun").await {
+                        app_log(&state, &format!("自动开启 TUN 失败：{e}"));
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

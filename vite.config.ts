@@ -11,7 +11,7 @@ export default defineConfig({
     strictPort: true,
     watch: {
       // 避免监听 Rust 构建产物导致 EBUSY 崩溃
-      ignored: ["**/src-tauri/**", "**/runtime/**", "**/profiles/**"],
+      ignored: ["**/src-tauri/**", "**/runtime/**", "**/profiles/**", "**/Klash.exe"],
     },
   },
   build: {

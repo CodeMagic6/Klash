@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Settings, Snapshot } from "../lib/types";
 import { Badge, Switch } from "./ui";
 
@@ -16,12 +16,15 @@ export default function SettingsPage({
   onOpenUrl: (url: string) => void;
 }) {
   const [form, setForm] = useState<Settings>(snapshot.settings);
+  // 用户改动后不再被 2 秒一次的轮询快照覆盖
+  const dirty = useRef(false);
 
   useEffect(() => {
-    setForm(snapshot.settings);
+    if (!dirty.current) setForm(snapshot.settings);
   }, [snapshot.settings]);
 
   function patch(p: Partial<Settings>) {
+    dirty.current = true;
     setForm((f) => ({ ...f, ...p }));
   }
 
@@ -145,7 +148,14 @@ export default function SettingsPage({
       </div>
 
       <div className="settings-footer">
-        <button className="btn primary" disabled={busy} onClick={() => onSave(form)}>
+        <button
+          className="btn primary"
+          disabled={busy}
+          onClick={() => {
+            dirty.current = false;
+            onSave(form);
+          }}
+        >
           保存设置
         </button>
         <button

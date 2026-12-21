@@ -122,9 +122,9 @@ export default function App() {
     async (mode: "proxy" | "tun") => {
       if (snapshot?.running && snapshot.mode === mode) return;
       if (mode === "tun" && !snapshot?.elevated) {
-        toast("TUN 模式需要管理员权限，已请求提权，请在新的窗口里再次开启", "warn");
+        toast("TUN 模式需要管理员权限，已请求提权，重启后会自动开启 TUN", "warn");
         try {
-          await api.relaunchElevated();
+          await api.relaunchElevated("tun");
         } catch (e) {
           toast(String(e), "bad");
         }

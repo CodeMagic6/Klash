@@ -161,7 +161,7 @@ export const api = {
   cloudUpdate: (index: number) => call<Snapshot>("cloud_update", { index }),
   saveSettings: (settings: Settings) => call<Snapshot>("save_settings", { settings }),
   clearLog: () => call<void>("clear_log"),
-  relaunchElevated: () => call<void>("relaunch_elevated"),
+  relaunchElevated: (mode?: string) => call<void>("relaunch_elevated", { mode: mode ?? null }),
   openBrowser: () => call<void>("open_browser_cmd"),
   openUrl: (url: string) => call<void>("open_url", { url }),
 };
